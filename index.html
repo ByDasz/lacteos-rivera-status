@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#059669">
+  <meta name="description" content="Estado del sistema Lácteos Rivera">
+  <title>Estado del sistema · Lácteos Rivera</title>
+
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23059669'%3E%3Cpath d='M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5'/%3E%3C/svg%3E">
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            primary: { 50: '#ecfdf5', 600: '#059669', 700: '#047857' }
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    .pulse-dot {
+      animation: pulse-dot 2s ease-in-out infinite;
+    }
+    @keyframes pulse-dot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50%      { opacity: 0.5; transform: scale(0.95); }
+    }
+    .spinner {
+      width: 1rem; height: 1rem;
+      border: 2px solid currentColor;
+      border-bottom-color: transparent;
+      border-radius: 50%;
+      display: inline-block;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body class="bg-gray-950 text-gray-100 min-h-screen">
+
+  <div class="max-w-2xl mx-auto px-4 py-8 sm:py-12">
+
+    <!-- Header -->
+    <div class="flex items-center gap-3 mb-8">
+      <div class="w-10 h-10 rounded-lg bg-primary-600 flex items-center justify-center text-white font-bold">
+        LR
+      </div>
+      <div>
+        <h1 class="text-xl font-bold">Lácteos Rivera</h1>
+        <p class="text-sm text-gray-400">Estado del sistema en tiempo real</p>
+      </div>
+    </div>
+
+    <!-- Card de estado principal -->
+    <div id="card-estado" class="rounded-xl border border-gray-800 bg-gray-900 p-6 sm:p-8 mb-6">
+      <div class="flex items-center gap-4">
+        <div id="indicador" class="w-4 h-4 rounded-full bg-gray-500 pulse-dot flex-shrink-0"></div>
+        <div class="flex-1 min-w-0">
+          <div id="estado-texto" class="text-2xl sm:text-3xl font-bold">
+            Verificando<span class="spinner ml-2 align-middle"></span>
+          </div>
+          <div id="estado-mensaje" class="text-sm text-gray-400 mt-1">
+            Conectando con el servidor...
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-4 mt-6 pt-6 border-t border-gray-800">
+        <div>
+          <div class="text-xs text-gray-500 uppercase tracking-wider">Última verificación</div>
+          <div id="ultima-check" class="text-sm font-medium mt-1">—</div>
+        </div>
+        <div>
+          <div class="text-xs text-gray-500 uppercase tracking-wider">Tiempo de respuesta</div>
+          <div id="tiempo-respuesta" class="text-sm font-medium mt-1">—</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Histórico últimas 24h (barras) -->
+    <div class="rounded-xl border border-gray-800 bg-gray-900 p-6 mb-6">
+      <div class="flex items-center justify-between mb-4">
+        <div>
+          <h2 class="font-semibold">Disponibilidad (últimas 24 horas)</h2>
+          <p class="text-xs text-gray-500">Cada barra = 30 minutos</p>
+        </div>
+        <div id="uptime-pct" class="text-right">
+          <div class="text-2xl font-bold text-gray-400">—</div>
+          <div class="text-xs text-gray-500">uptime</div>
+        </div>
+      </div>
+      <div id="historico" class="flex items-end gap-px h-12">
+        <!-- 48 barras generadas por JS -->
+      </div>
+      <div class="flex justify-between text-xs text-gray-500 mt-2">
+        <span>hace 24h</span>
+        <span>ahora</span>
+      </div>
+    </div>
+
+    <!-- Mensaje contextual -->
+    <div id="mensaje-cliente" class="rounded-xl border border-gray-800 bg-gray-900 p-6 mb-6 hidden">
+      <h3 class="font-semibold mb-2 flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-amber-500"></span>
+        Mensaje
+      </h3>
+      <p id="mensaje-texto" class="text-sm text-gray-300"></p>
+    </div>
+
+    <!-- Footer info -->
+    <div class="text-center text-xs text-gray-500 space-y-2">
+      <p>Esta página se actualiza automáticamente cada 30 segundos.</p>
+      <p>
+        <a href="https://lacteos-rivera-production.up.railway.app/" class="text-primary-600 hover:underline">
+          Abrir el sistema →
+        </a>
+      </p>
+      <p class="pt-4 text-gray-600">
+        Sistema hospedado en Railway · Base de datos en Supabase
+      </p>
+    </div>
+
+  </div>
+
+  <script>
+    // ========================================================================
+    // Status checker
+    // ========================================================================
+    const ENDPOINT = 'https://lacteos-rivera-production.up.railway.app/api/health';
+    const INTERVALO_MS = 30_000;                    // 30 segundos
+    const TIMEOUT_MS   = 5_000;                     // 5 seg de timeout
+    const STORAGE_KEY  = 'lr-status-historico';
+    const MAX_HISTORICO = 48;                       // 48 barras = 24h (cada 30 min)
+    const BUCKETS_MS   = 30 * 60 * 1000;            // 30 min por bucket
+
+    // Estados visuales
+    const ESTADOS = {
+      operacional: {
+        color:    'bg-green-500',
+        bgCard:   'border-green-900 bg-green-950/30',
+        texto:    'Operacional',
+        mensaje:  'Todos los servicios funcionan normalmente.',
+        valor:    1
+      },
+      degradado: {
+        color:    'bg-amber-500',
+        bgCard:   'border-amber-900 bg-amber-950/30',
+        texto:    'Con degradación',
+        mensaje:  'El sistema responde pero más lento de lo normal.',
+        valor:    0.5
+      },
+      caido: {
+        color:    'bg-red-500',
+        bgCard:   'border-red-900 bg-red-950/30',
+        texto:    'Caído',
+        mensaje:  'El sistema no responde. Estamos al tanto.',
+        valor:    0
+      },
+      verificando: {
+        color:    'bg-gray-500',
+        bgCard:   'border-gray-800 bg-gray-900',
+        texto:    'Verificando',
+        mensaje:  'Conectando con el servidor...',
+        valor:    null
+      }
+    };
+
+    // ------------------------------------------------------------------------
+    // Persistencia del histórico en localStorage
+    // ------------------------------------------------------------------------
+    function leerHistorico() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        return raw ? JSON.parse(raw) : [];
+      } catch { return []; }
+    }
+    function guardarHistorico(arr) {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(arr)); } catch {}
+    }
+
+    function agregarMedicion(estado, tiempoMs) {
+      if (estado === 'verificando') return;
+      const hist = leerHistorico();
+      hist.push({
+        ts:     Date.now(),
+        estado: estado,
+        ms:     tiempoMs
+      });
+      // Mantener solo últimos 7 días (por si la pestaña queda mucho tiempo)
+      const limite = Date.now() - 7 * 24 * 60 * 60 * 1000;
+      const limpio = hist.filter(h => h.ts > limite);
+      guardarHistorico(limpio);
+    }
+
+    // ------------------------------------------------------------------------
+    // Check del backend
+    // ------------------------------------------------------------------------
+    async function check() {
+      const ctrl = new AbortController();
+      const tid  = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+      const inicio = performance.now();
+
+      try {
+        // Usamos mode 'cors' para poder leer el body (si CORS permite),
+        // pero si CORS bloquea, igual el fetch tendrá éxito a nivel de red.
+        // Si timeout o red caída, el catch lo agarra.
+        const resp = await fetch(ENDPOINT, {
+          method: 'GET',
+          mode:   'cors',
+          cache:  'no-store',
+          signal: ctrl.signal
+        });
+        clearTimeout(tid);
+        const ms = Math.round(performance.now() - inicio);
+
+        if (!resp.ok) {
+          return { estado: 'caido', ms, detalle: `HTTP ${resp.status}` };
+        }
+        // Operacional. Si tarda más de 2s lo marcamos como degradado.
+        const estado = ms > 2000 ? 'degradado' : 'operacional';
+        return { estado, ms };
+
+      } catch (err) {
+        clearTimeout(tid);
+        const ms = Math.round(performance.now() - inicio);
+        // Si la request fue bloqueada por CORS, igual sabemos que el server
+        // respondió. Lo detectamos por el tipo de error.
+        if (err.name === 'AbortError') {
+          return { estado: 'caido', ms, detalle: 'Timeout' };
+        }
+        // TypeError suele ser "Failed to fetch" → red caída o CORS pre-flight fail
+        // En modo no-cors no podemos distinguir, asumimos caído.
+        return { estado: 'caido', ms, detalle: err.message || 'Error de red' };
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // Render
+    // ------------------------------------------------------------------------
+    function formatearHora(ts) {
+      return new Date(ts).toLocaleTimeString('es-HN', {
+        hour: '2-digit', minute: '2-digit', second: '2-digit'
+      });
+    }
+
+    function pintarEstado(estado, ms, detalle) {
+      const cfg = ESTADOS[estado] || ESTADOS.verificando;
+
+      const card = document.getElementById('card-estado');
+      card.className = 'rounded-xl border p-6 sm:p-8 mb-6 transition-colors ' + cfg.bgCard;
+
+      const indicador = document.getElementById('indicador');
+      indicador.className = 'w-4 h-4 rounded-full pulse-dot flex-shrink-0 ' + cfg.color;
+
+      document.getElementById('estado-texto').textContent = cfg.texto;
+      document.getElementById('estado-mensaje').textContent = detalle
+        ? `${cfg.mensaje} (${detalle})`
+        : cfg.mensaje;
+
+      document.getElementById('ultima-check').textContent = formatearHora(Date.now());
+      document.getElementById('tiempo-respuesta').textContent =
+        estado === 'caido' ? '—' : `${ms} ms`;
+
+      // Mensaje contextual: si está caído, mostrar tip al cliente
+      const cont = document.getElementById('mensaje-cliente');
+      const txt  = document.getElementById('mensaje-texto');
+      if (estado === 'caido') {
+        cont.classList.remove('hidden');
+        txt.innerHTML =
+          'Si ya tenés la app abierta en tu celular, podés <strong>seguir registrando ventas normal</strong> — ' +
+          'se guardan en tu dispositivo y se suben solas cuando el servidor vuelva. ' +
+          'Si la app no está abierta, anotá las ventas en papel y se cargan al volver.';
+      } else if (estado === 'degradado') {
+        cont.classList.remove('hidden');
+        txt.textContent = 'El sistema responde pero está lento. Las operaciones pueden tardar más de lo normal.';
+      } else {
+        cont.classList.add('hidden');
+      }
+    }
+
+    function pintarHistorico() {
+      const hist = leerHistorico();
+      const cont = document.getElementById('historico');
+      cont.innerHTML = '';
+
+      const ahora = Date.now();
+      const buckets = [];
+
+      // Generar 48 buckets de 30 min hacia atrás
+      for (let i = MAX_HISTORICO - 1; i >= 0; i--) {
+        const desde = ahora - (i + 1) * BUCKETS_MS;
+        const hasta = ahora - i * BUCKETS_MS;
+        const medidas = hist.filter(h => h.ts >= desde && h.ts < hasta);
+        if (medidas.length === 0) {
+          buckets.push({ color: 'bg-gray-800', titulo: 'Sin datos' });
+          continue;
+        }
+        const valores = medidas.map(m => ESTADOS[m.estado]?.valor ?? 0);
+        const prom = valores.reduce((s, v) => s + v, 0) / valores.length;
+        if (prom >= 0.95) {
+          buckets.push({ color: 'bg-green-500', titulo: `${formatearHora(desde)} — Operacional` });
+        } else if (prom >= 0.5) {
+          buckets.push({ color: 'bg-amber-500', titulo: `${formatearHora(desde)} — Degradado` });
+        } else {
+          buckets.push({ color: 'bg-red-500', titulo: `${formatearHora(desde)} — Caído` });
+        }
+      }
+
+      buckets.forEach(b => {
+        const bar = document.createElement('div');
+        bar.className = 'flex-1 h-full rounded-sm ' + b.color;
+        bar.title = b.titulo;
+        cont.appendChild(bar);
+      });
+
+      // Uptime % de las ultimas 24h
+      const medidas24h = hist.filter(h => h.ts > ahora - 24 * 60 * 60 * 1000);
+      if (medidas24h.length === 0) {
+        document.getElementById('uptime-pct').innerHTML =
+          '<div class="text-2xl font-bold text-gray-400">—</div><div class="text-xs text-gray-500">sin datos</div>';
+      } else {
+        const oks = medidas24h.filter(m => m.estado === 'operacional').length;
+        const pct = (oks / medidas24h.length) * 100;
+        const colorClass = pct >= 99 ? 'text-green-500' : pct >= 95 ? 'text-amber-500' : 'text-red-500';
+        document.getElementById('uptime-pct').innerHTML =
+          `<div class="text-2xl font-bold ${colorClass}">${pct.toFixed(1)}%</div><div class="text-xs text-gray-500">uptime</div>`;
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // Loop principal
+    // ------------------------------------------------------------------------
+    async function tick() {
+      const r = await check();
+      agregarMedicion(r.estado, r.ms);
+      pintarEstado(r.estado, r.ms, r.detalle);
+      pintarHistorico();
+    }
+
+    // Arranque
+    pintarHistorico();
+    tick();
+    setInterval(tick, INTERVALO_MS);
+  </script>
+
+</body>
+</html>
